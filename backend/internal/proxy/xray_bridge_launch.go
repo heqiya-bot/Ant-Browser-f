@@ -50,25 +50,23 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 		preferredPort = chainCfg.LocalPort
 		if chainGroupEnabled(chainCfg) {
 			groupNodes := resolveChainGroupNodes(chainCfg, proxies, proxyId)
-			if len(groupNodes) >= chainGroupMinNodes {
-				outbounds, routing, observatory = buildChainGroupPlan(chainCfg, groupNodes)
-				memberIDs := make([]string, 0, len(groupNodes))
-				for _, node := range groupNodes {
-					memberIDs = append(memberIDs, node.ProxyID)
-				}
-				keyExtra = "|firstGroup=" + strings.TrimSpace(chainCfg.Group) + "|members=" + strings.Join(memberIDs, ",")
-				log.Info("链式第一层启用分组优选",
-					logger.F("group", strings.TrimSpace(chainCfg.Group)),
-					logger.F("members", len(groupNodes)),
-					logger.F("probe", chainGroupProbeURL),
-					logger.F("interval", chainGroupProbeInterval),
-				)
-			} else {
-				log.Warn("链式第一层分组可用节点不足，回退固定第一层",
-					logger.F("group", strings.TrimSpace(chainCfg.Group)),
-					logger.F("members", len(groupNodes)),
-				)
+			if len(groupNodes) < chainGroupMinNodes {
+				err := fmt.Errorf("第一层分组「%s」内没有可用成员，请先在代理池里给该分组添加节点", strings.TrimSpace(chainCfg.Group))
+				log.Error("链式第一层分组为空", logger.F("group", strings.TrimSpace(chainCfg.Group)))
+				return "", "", err
 			}
+			outbounds, routing, observatory = buildChainGroupPlan(chainCfg, groupNodes)
+			memberIDs := make([]string, 0, len(groupNodes))
+			for _, node := range groupNodes {
+				memberIDs = append(memberIDs, node.ProxyID)
+			}
+			keyExtra = "|firstGroup=" + strings.TrimSpace(chainCfg.Group) + "|members=" + strings.Join(memberIDs, ",")
+			log.Info("链式第一层启用分组优选",
+				logger.F("group", strings.TrimSpace(chainCfg.Group)),
+				logger.F("members", len(groupNodes)),
+				logger.F("probe", chainGroupProbeURL),
+				logger.F("interval", chainGroupProbeInterval),
+			)
 		}
 		if outbounds == nil {
 			outbounds = []interface{}{
@@ -588,5 +586,6 @@ func (m *XrayManager) logBridgeStartupError(log *logger.Logger, cfgPath string, 
 		log.Error("xray error.log", logger.F("output", string(errContent)))
 	}
 }
+
 
 

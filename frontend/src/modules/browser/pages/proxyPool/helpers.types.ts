@@ -42,11 +42,15 @@ export interface ChainHopForm {
 export interface ChainImportForm {
   proxyName: string
   localPort: string
-  /** 第一层分组名：留空表示第一层就是下方填写的固定代理；填写后第一层改为该分组内的成员优选。 */
+  /** 第一层形态：single=填写固定单节点；group=从代理池分组内优选成员。两者互斥。 */
+  firstMode: ChainFirstMode
+  /** 第一层分组名：仅 firstMode=group 时生效。 */
   firstGroup: string
   first: ChainHopForm
   second: ChainHopForm
 }
+
+export type ChainFirstMode = 'single' | 'group'
 
 export interface ChainSocks5HopConfig {
   protocol: 'http' | 'socks5'
@@ -59,7 +63,8 @@ export interface ChainSocks5HopConfig {
 export interface ChainSocks5Config {
   localPort?: number
   firstGroup?: string
-  first: ChainSocks5HopConfig
+  /** 第一层固定节点：firstGroup 存在时可不填。 */
+  first?: ChainSocks5HopConfig
   second: ChainSocks5HopConfig
 }
 
@@ -69,6 +74,7 @@ export const CHAIN_QUICK_IMPORT_TEMPLATE = `{
   "name": "",
   "group": "",
   "localPort": "",
+  "firstGroup": "",
   "first": {
     "protocol": "http",
     "server": "",
@@ -113,6 +119,7 @@ export const INITIAL_DIRECT_IMPORT_FORM: DirectImportForm = {
 export const INITIAL_CHAIN_IMPORT_FORM: ChainImportForm = {
   proxyName: '',
   localPort: '',
+  firstMode: 'single',
   firstGroup: '',
   first: {
     protocol: 'http',

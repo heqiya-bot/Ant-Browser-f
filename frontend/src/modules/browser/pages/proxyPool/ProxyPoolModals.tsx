@@ -3,11 +3,18 @@ import type { TableColumn } from '../../../../shared/components/Table'
 import type { ProxyIPHealthResult } from '../../types'
 
 import {
+  buildChainGroupSelectOptions,
+  type ChainFirstMode,
   type ChainImportForm,
   type DirectImportForm,
   type ProxyDisplayInfo,
   type ProxyImportMode,
 } from './helpers'
+
+const chainFirstModeTabs: Array<{ value: ChainFirstMode; label: string; hint: string }> = [
+  { value: 'single', label: '单节点', hint: '固定一个 socks / http 代理' },
+  { value: 'group', label: '节点组', hint: '从代理池分组内优选成员' },
+]
 
 export interface ProxyEditFormValue {
   proxyName: string
@@ -97,6 +104,7 @@ interface ProxyPoolEditModalProps {
   open: boolean
   saving: boolean
   groups: string[]
+  groupOptions: string[]
   editForm: ProxyEditFormValue
   chainEditMode: boolean
   chainEditForm: ChainImportForm
@@ -114,6 +122,7 @@ export function ProxyPoolEditModal({
   open,
   saving,
   groups,
+  groupOptions,
   editForm,
   chainEditMode,
   chainEditForm,
@@ -199,16 +208,41 @@ export function ProxyPoolEditModal({
                 placeholder="留空自动分配"
               />
             </FormItem>
-            <FormItem
-              label="第一层分组（可选）"
-              hint="填写代理池分组名后，第一层改为该分组内的成员优选：每个成员都会按「第一层→第二层」的完整链路测延迟，取最小的一个，探活失败的自动跳过，整组不可用时回落直连。"
-            >
-              <Input
-                value={chainEditForm.firstGroup}
-                onChange={(event) => onChainEditFormChange({ firstGroup: event.target.value })}
-                placeholder="例如：10.10.10.254（留空则使用下方填写的固定第一层）"
-              />
-            </FormItem>
+            <div>
+              <p className="mb-2 text-sm font-medium text-[var(--color-text-primary)]">第一层</p>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-[var(--color-bg-secondary)] p-1">
+                {chainFirstModeTabs.map(tab => {
+                  const active = chainEditForm.firstMode === tab.value
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      onClick={() => onChainEditFormChange({ firstMode: tab.value })}
+                      className={active
+                        ? 'rounded-xl bg-[var(--color-text-primary)] px-4 py-2.5 text-left text-white shadow-sm'
+                        : 'rounded-xl px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)] hover:text-[var(--color-text-primary)]'
+                      }
+                    >
+                      <span className="block text-sm font-semibold">{tab.label}</span>
+                      <span className={active ? 'mt-0.5 block text-xs text-white/75' : 'mt-0.5 block text-xs text-[var(--color-text-muted)]'}>{tab.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {chainEditForm.firstMode === 'group' ? (
+              <FormItem
+                label="第一层分组"
+                required
+                hint="组内每个成员都会按「成员→第二层」的完整链路测延迟，取最小的一个建连；探活失败的自动跳过，整组不可用时回落直连。"
+              >
+                <Select
+                  value={chainEditForm.firstGroup}
+                  onChange={(event) => onChainEditFormChange({ firstGroup: event.target.value })}
+                  options={buildChainGroupSelectOptions(groupOptions, chainEditForm.firstGroup)}
+                />
+              </FormItem>
+            ) : (
             <div className="rounded-md border border-[var(--color-border)] p-3 space-y-3">
               <h4 className="text-sm font-medium text-[var(--color-text-primary)]">第一层代理</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -252,6 +286,7 @@ export function ProxyPoolEditModal({
                 </FormItem>
               </div>
             </div>
+            )}
             <div className="rounded-md border border-[var(--color-border)] p-3 space-y-3">
               <h4 className="text-sm font-medium text-[var(--color-text-primary)]">第二层代理</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -403,4 +438,6 @@ export function ProxyPoolIPHealthDetailModal({
     </Modal>
   )
 }
+
+
 

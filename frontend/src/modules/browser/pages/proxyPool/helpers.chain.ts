@@ -40,9 +40,12 @@ export function parseChainSocks5Config(proxyConfig: string): ChainSocks5Config |
   try {
     const decoded = decodeURIComponent(encoded)
     const parsed = JSON.parse(decoded) as Record<string, unknown>
+    const firstGroup = String(parsed.firstGroup ?? '').trim()
     const first = normalizeHop(parsed.first)
     const second = normalizeHop(parsed.second)
-    if (!first || !second) return null
+    // 二选一：要么固定第一层，要么分组优选；两者都没有视为非法配置。
+    if (!second) return null
+    if (!first && !firstGroup) return null
 
     const localPortRaw = parsed.localPort
     const localPortNum = localPortRaw === undefined || localPortRaw === null || localPortRaw === ''
@@ -50,10 +53,8 @@ export function parseChainSocks5Config(proxyConfig: string): ChainSocks5Config |
       : Number(localPortRaw)
     if (!Number.isInteger(localPortNum) || localPortNum < 0 || localPortNum > 65535) return null
 
-    const firstGroup = String(parsed.firstGroup ?? '').trim()
-
     return {
-      first,
+      first: first || undefined,
       second,
       localPort: localPortNum > 0 ? localPortNum : undefined,
       firstGroup: firstGroup || undefined,
@@ -72,13 +73,14 @@ export function toChainImportForm(proxyName: string, proxyConfig: string): Chain
   return {
     proxyName,
     localPort: cfg.localPort ? String(cfg.localPort) : '',
+    firstMode: cfg.firstGroup ? 'group' : 'single',
     firstGroup: cfg.firstGroup || '',
     first: {
-      protocol: cfg.first.protocol,
-      server: cfg.first.server,
-      port: String(cfg.first.port),
-      username: cfg.first.username || '',
-      password: cfg.first.password || '',
+      protocol: cfg.first?.protocol ?? 'socks5',
+      server: cfg.first?.server ?? '',
+      port: cfg.first ? String(cfg.first.port) : '',
+      username: cfg.first?.username || '',
+      password: cfg.first?.password || '',
     },
     second: {
       protocol: cfg.second.protocol,
@@ -140,16 +142,29 @@ export function buildChainImportCandidate(form: ChainImportForm): ImportCandidat
   }
 
   const firstGroup = form.firstGroup.trim()
+  const firstMode = form.firstMode === 'group' ? 'group' : 'single'
+  let first: ChainSocks5HopConfig | undefined
+  if (firstMode === 'group') {
+    if (!firstGroup) {
+      throw new Error('请选择第一层分组')
+    }
+    if (form.first.server.trim() || form.first.port.trim()) {
+      throw new Error('使用分组优选时不需要填写固定第一层，请切换回单节点或清空这些字段')
+    }
+  } else {
+    first = parseHop('第一层', form.first)
+  }
 
+  const second = parseHop('第二层', form.second)
   const payload: ChainSocks5Config = {
-    first: parseHop('第一层', form.first),
-    second: parseHop('第二层', form.second),
+    first,
+    second,
     localPort: localPort > 0 ? localPort : undefined,
-    firstGroup: firstGroup || undefined,
+    firstGroup: firstMode === 'group' ? firstGroup : undefined,
   }
 
   return {
-    proxyName: form.proxyName.trim() || `链式代理-${payload.first.server}-${payload.second.server}`,
+    proxyName: form.proxyName.trim() || `链式代理-${firstGroup || first?.server || 'first'}-${second.server}`,
     proxyConfig: `${CHAIN_SOCKS5_PREFIX}${encodeURIComponent(JSON.stringify(payload))}`,
   }
 }
@@ -218,10 +233,14 @@ export function parseChainImportJSON(raw: string): { form: ChainImportForm; grou
     throw new Error('JSON 根节点必须是对象')
   }
 
-  const first = parseChainQuickImportHop(payload.first, '第一层')
+  const firstGroup = String(payload.firstGroup ?? '').trim()
+  const hasFirst = Boolean(payload.first) && typeof payload.first === 'object'
+  if (!hasFirst && !firstGroup) {
+    throw new Error('JSON 需要提供 first 或 firstGroup')
+  }
+  const first = hasFirst ? parseChainQuickImportHop(payload.first, '第一层') : null
   const second = parseChainQuickImportHop(payload.second, '第二层')
   const localPort = parseOptionalChainPort(payload.localPort, 'localPort')
-  const firstGroup = String(payload.firstGroup ?? '').trim()
   const proxyName = String(payload.name ?? payload.proxyName ?? '').trim()
   const groupName = String(payload.group ?? payload.groupName ?? '').trim()
 
@@ -229,13 +248,14 @@ export function parseChainImportJSON(raw: string): { form: ChainImportForm; grou
     form: {
       proxyName,
       localPort: localPort ? String(localPort) : '',
+      firstMode: firstGroup ? 'group' : 'single',
       firstGroup,
       first: {
-        protocol: first.protocol,
-        server: first.server,
-        port: String(first.port),
-        username: first.username || '',
-        password: first.password || '',
+        protocol: first?.protocol ?? 'socks5',
+        server: first?.server ?? '',
+        port: first ? String(first.port) : '',
+        username: first?.username || '',
+        password: first?.password || '',
       },
       second: {
         protocol: second.protocol,
@@ -249,3 +269,20 @@ export function parseChainImportJSON(raw: string): { form: ChainImportForm; grou
   }
 }
 
+
+/** 第一层分组下拉选项：只允许从代理池现有分组里选，当前值不在列表时补一条提示项。 */
+export function buildChainGroupSelectOptions(groupOptions: string[], current: string): { value: string; label: string }[] {
+  const options: { value: string; label: string }[] = [{ value: '', label: '请选择第一层分组' }]
+  for (const raw of groupOptions) {
+    const name = raw.trim()
+    if (!name) continue
+    if (!options.some((option) => option.value === name)) {
+      options.push({ value: name, label: name })
+    }
+  }
+  const trimmed = current.trim()
+  if (trimmed && !options.some((option) => option.value === trimmed)) {
+    options.push({ value: trimmed, label: `${trimmed}（已不在代理池分组中）` })
+  }
+  return options
+}

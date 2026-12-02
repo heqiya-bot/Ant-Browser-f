@@ -15,8 +15,9 @@ import (
 const (
 	chainGroupProbeURL      = "http://cp.cloudflare.com/generate_204"
 	chainGroupProbeInterval = "30s"
-	// chainGroupMinNodes 至少两个成员才值得做优选，单成员退化为原来的固定第一层。
-	chainGroupMinNodes = 2
+	// chainGroupMinNodes 分组模式至少要有一个成员；只有一个成员时等价于固定第一层，
+	// 但仍走 balancer，后续分组扩容无需改配置。
+	chainGroupMinNodes = 1
 )
 
 type chainGroupNode struct {

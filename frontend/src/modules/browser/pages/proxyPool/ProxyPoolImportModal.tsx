@@ -4,6 +4,8 @@ import {
   CHAIN_QUICK_IMPORT_TEMPLATE,
   DIRECT_QUICK_IMPORT_TEMPLATE,
   DIRECT_PROXY_PROTOCOL_OPTIONS,
+  buildChainGroupSelectOptions,
+  type ChainFirstMode,
   type ChainImportForm,
   type DirectImportForm,
   type ProxyImportMode,
@@ -12,6 +14,7 @@ import {
 interface ProxyPoolImportModalProps {
   open: boolean
   groups: string[]
+  groupOptions: string[]
   importMode: ProxyImportMode
   importUrl: string
   importFetchProxyId: string
@@ -54,6 +57,11 @@ interface ProxyPoolImportModalProps {
   onDirectImportFormChange: (patch: Partial<DirectImportForm>) => void
 }
 
+const chainFirstModeTabs: Array<{ value: ChainFirstMode; label: string; hint: string }> = [
+  { value: 'single', label: '单节点', hint: '固定一个 socks / http 代理' },
+  { value: 'group', label: '节点组', hint: '从代理池分组内优选成员' },
+]
+
 const importModeTabs: Array<{ value: ProxyImportMode; label: string; hint: string }> = [
   { value: 'clash', label: 'Clash 订阅 / YAML', hint: '订阅或 Clash 节点列表' },
   { value: 'direct', label: 'HTTP / SOCKS5', hint: '单层代理或批量文本' },
@@ -63,6 +71,7 @@ const importModeTabs: Array<{ value: ProxyImportMode; label: string; hint: strin
 export function ProxyPoolImportModal({
   open,
   groups,
+  groupOptions,
   importMode,
   importUrl,
   importFetchProxyId,
@@ -286,17 +295,42 @@ export function ProxyPoolImportModal({
                   placeholder="留空自动分配"
                 />
               </FormItem>
+            </div>
+            <div>
+              <p className="mb-2 text-sm font-medium text-[var(--color-text-primary)]">第一层</p>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-[var(--color-bg-secondary)] p-1">
+                {chainFirstModeTabs.map(tab => {
+                  const active = chainImportForm.firstMode === tab.value
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      onClick={() => onChainImportFormChange({ firstMode: tab.value })}
+                      className={active
+                        ? 'rounded-xl bg-[var(--color-text-primary)] px-4 py-2.5 text-left text-white shadow-sm'
+                        : 'rounded-xl px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)] hover:text-[var(--color-text-primary)]'
+                      }
+                    >
+                      <span className="block text-sm font-semibold">{tab.label}</span>
+                      <span className={active ? 'mt-0.5 block text-xs text-white/75' : 'mt-0.5 block text-xs text-[var(--color-text-muted)]'}>{tab.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {chainImportForm.firstMode === 'group' ? (
               <FormItem
-                label="第一层分组（可选）"
-                hint="填写代理池分组名后，第一层改为该分组内的成员优选：每个成员都会按「第一层→第二层」的完整链路测延迟，取最小的一个，探活失败的自动跳过，整组不可用时回落直连。"
+                label="第一层分组"
+                required
+                hint="组内每个成员都会按「成员→第二层」的完整链路测延迟，取最小的一个建连；探活失败的自动跳过，整组不可用时回落直连。"
               >
-                <Input
+                <Select
                   value={chainImportForm.firstGroup}
                   onChange={(event) => onChainImportFormChange({ firstGroup: event.target.value })}
-                  placeholder="例如：10.10.10.254（留空则使用下方填写的固定第一层）"
+                  options={buildChainGroupSelectOptions(groupOptions, chainImportForm.firstGroup)}
                 />
               </FormItem>
-            </div>
+            ) : (
             <div className="rounded-md border border-[var(--color-border)] p-3 space-y-3">
               <h4 className="text-sm font-medium text-[var(--color-text-primary)]">第一层代理</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -342,6 +376,7 @@ export function ProxyPoolImportModal({
                 </FormItem>
               </div>
             </div>
+            )}
             <div className="rounded-md border border-[var(--color-border)] p-3 space-y-3">
               <h4 className="text-sm font-medium text-[var(--color-text-primary)]">第二层代理</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -483,4 +518,6 @@ export function ProxyPoolImportModal({
     </Modal>
   )
 }
+
+
 

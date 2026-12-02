@@ -306,10 +306,14 @@ export function useProxyImportFlow({
     ? !!importText.trim()
     : importMode === 'direct'
       ? !!directImportText.trim() || (!!directImportForm.server.trim() && !!directImportForm.port.trim())
-      : !!chainImportForm.first.server.trim()
-        && !!chainImportForm.first.port.trim()
-        && !!chainImportForm.second.server.trim()
-        && !!chainImportForm.second.port.trim()
+      : chainImportForm.firstMode === 'group'
+        ? !!chainImportForm.firstGroup.trim()
+          && !!chainImportForm.second.server.trim()
+          && !!chainImportForm.second.port.trim()
+        : !!chainImportForm.first.server.trim()
+          && !!chainImportForm.first.port.trim()
+          && !!chainImportForm.second.server.trim()
+          && !!chainImportForm.second.port.trim()
 
   return {
     importModalOpen, setImportModalOpen, importMode, importUrl, importFetchProxyId, importAutoRefresh, setImportAutoRefresh, importRefreshIntervalM, setImportRefreshIntervalM, importResolvedUrl, importText,

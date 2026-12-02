@@ -52,8 +52,12 @@ func ParseChainSocks5Config(src string) (*chainSocks5Config, error) {
 		return nil, fmt.Errorf("链式代理配置 JSON 解析失败: %w", err)
 	}
 
-	if err := validateChainSocks5Hop("第一层", cfg.First); err != nil {
-		return nil, err
+	// 第一层是二选一：填了分组名即为「节点组」，成员由分组解析得出，此时不要求固定第一层；
+	// 没填分组名即为「单节点」，走原来的两跳校验。
+	if strings.TrimSpace(cfg.Group) == "" {
+		if err := validateChainSocks5Hop("第一层", cfg.First); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateChainSocks5Hop("第二层", cfg.Second); err != nil {
 		return nil, err
@@ -61,7 +65,9 @@ func ParseChainSocks5Config(src string) (*chainSocks5Config, error) {
 	if cfg.LocalPort < 0 || cfg.LocalPort > 65535 {
 		return nil, fmt.Errorf("本地监听端口必须在 1-65535 之间")
 	}
-	cfg.First.Protocol = normalizeChainHopProtocol(cfg.First.Protocol)
+	if strings.TrimSpace(cfg.Group) == "" {
+		cfg.First.Protocol = normalizeChainHopProtocol(cfg.First.Protocol)
+	}
 	cfg.Second.Protocol = normalizeChainHopProtocol(cfg.Second.Protocol)
 	return &cfg, nil
 }
@@ -142,4 +148,5 @@ func buildXrayOutbound(node string) (map[string]interface{}, error) {
 	}
 	return nil, fmt.Errorf("不支持的节点协议")
 }
+
 

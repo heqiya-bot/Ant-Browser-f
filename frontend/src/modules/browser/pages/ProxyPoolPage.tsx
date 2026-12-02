@@ -294,6 +294,13 @@ export function ProxyPoolPage() {
   const [cleanupPreview, setCleanupPreview] = useState<ProxyMissingCleanupResult | null>(null)
   const [cleaningMissing, setCleaningMissing] = useState(false)
   const missingCount = useMemo(() => proxies.filter(proxy => proxy.sourceMissing).length, [proxies])
+  // 链式第一层「节点组」下拉：真实分组 + 虚拟分组，去重排序
+  const chainGroupOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const group of groups) { const name = group.trim(); if (name) names.add(name) }
+    for (const virtual of virtualGroups) { const name = (virtual.groupName || '').trim(); if (name) names.add(name) }
+    return Array.from(names).sort((a, b) => a.localeCompare(b))
+  }, [groups, virtualGroups])
 
   const handleCleanupMissingClick = async () => {
     try {
@@ -564,6 +571,7 @@ export function ProxyPoolPage() {
       <ProxyPoolImportModal
         open={importModalOpen}
         groups={groups}
+        groupOptions={chainGroupOptions}
         importMode={importMode}
         importUrl={importUrl}
         importFetchProxyId={importFetchProxyId}
@@ -626,6 +634,7 @@ export function ProxyPoolPage() {
         open={editModalOpen}
         saving={saving}
         groups={groups}
+        groupOptions={chainGroupOptions}
         editForm={editForm}
         chainEditMode={chainEditMode}
         chainEditForm={chainEditForm}
@@ -720,3 +729,4 @@ export function ProxyPoolPage() {
     </div>
   )
 }
+

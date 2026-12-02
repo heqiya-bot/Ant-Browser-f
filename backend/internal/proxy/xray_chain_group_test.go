@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -141,5 +142,45 @@ func TestParseChainSocks5ConfigReadsFirstGroup(t *testing.T) {
 	}
 	if !chainGroupEnabled(cfg) {
 		t.Fatal("chainGroupEnabled 应为 true")
+	}
+}
+
+func TestParseChainSocks5ConfigGroupModeWithoutFirstHop(t *testing.T) {
+	// 分组模式：只给 firstGroup 和 second，不填固定第一层，应当解析成功。
+	payload := `{"firstGroup":"测试组3","second":{"protocol":"socks5","server":"10.0.0.1","port":1080}}`
+	raw := chainSocks5Prefix + url.QueryEscape(payload)
+	cfg, err := ParseChainSocks5Config(raw)
+	if err != nil {
+		t.Fatalf("分组模式应允许省略第一层: %v", err)
+	}
+	if !chainGroupEnabled(cfg) {
+		t.Fatal("chainGroupEnabled 应为 true")
+	}
+	if strings.TrimSpace(cfg.First.Server) != "" {
+		t.Fatalf("分组模式不应带入固定第一层: %#v", cfg.First)
+	}
+}
+
+func TestParseChainSocks5ConfigSingleModeRequiresFirstHop(t *testing.T) {
+	// 单节点模式：没有 firstGroup 也没有 first 时应当报错。
+	payload := `{"second":{"protocol":"socks5","server":"10.0.0.1","port":1080}}`
+	raw := chainSocks5Prefix + url.QueryEscape(payload)
+	if _, err := ParseChainSocks5Config(raw); err == nil {
+		t.Fatal("缺少固定第一层时应报错")
+	}
+}
+
+func TestBuildChainGroupPlanSingleMember(t *testing.T) {
+	cfg := &chainSocks5Config{
+		Group:  "只有一个成员",
+		Second: chainSocks5Hop{Protocol: "socks5", Server: "10.0.0.1", Port: 1080},
+	}
+	nodes := []chainGroupNode{{ProxyID: "p1", ProxyName: "n1", Outbound: map[string]interface{}{"tag": "p1", "protocol": "socks", "settings": map[string]interface{}{}}}}
+	outbounds, routing, observatory := buildChainGroupPlan(cfg, nodes)
+	if len(outbounds) != 2 {
+		t.Fatalf("单成员也应产出 first-hop + landing 两个 outbound，实际 %d", len(outbounds))
+	}
+	if routing == nil || observatory == nil {
+		t.Fatal("单成员也应带 balancer 与 observatory")
 	}
 }

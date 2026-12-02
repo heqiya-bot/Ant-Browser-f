@@ -20,7 +20,10 @@ export function parseProxyInfo(proxyConfig: string): { type: string; server: str
 
   const chain = parseChainSocks5Config(cfg)
   if (chain) {
-    const firstHop = `${chain.first.server}:${chain.first.port}`
+    // 分组模式下没有固定第一层，用分组名代替展示。
+    const firstHop = chain.first
+      ? `${chain.first.server}:${chain.first.port}`
+      : `${chain.firstGroup || '分组'}[组]`
     const secondHop = `${chain.second.server}:${chain.second.port}`
     return { type: '链式', server: `${firstHop} → ${secondHop}`, port: chain.second.port }
   }
