@@ -1,0 +1,156 @@
+name: Publish Linux Packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 版本号，例如 1.9.1；留空则读取 wails.json
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，例如 1.9.1；留空则读取 wails.json
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            dpkg-dev \
+            git \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            patchelf \
+            pkg-config \
+            python3 \
+            tar
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+
+      - name: Add Go bin to PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify runtime files
+        run: bash tools/runtime/verify-runtime.sh linux-${{ matrix.arch }}
+
+      - name: Resolve package version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [[ -z "$version" && "$GITHUB_REF_NAME" =~ ^[vV]?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?) ]]; then
+            version="${BASH_REMATCH[1]}"
+          fi
+          if [[ -z "$version" ]]; then
+            version="$(node -p "require('./wails.json').info.productVersion" 2>/dev/null || true)"
+          fi
+          if [[ -z "$version" ]]; then
+            echo "::error::无法从 ref '$GITHUB_REF_NAME' 解析版本号，请在 workflow_dispatch 中显式传 version"
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "package version: $version"
+
+      # 版本以 tag / workflow_dispatch 输入为准：构建前写进 wails.json，
+      # 这样单分支发预览版时不用为了版本号再单独提交一次。
+      - name: Apply package version
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const config = JSON.parse(fs.readFileSync("wails.json", "utf8"));
+            config.info = config.info || {};
+            config.info.productVersion = process.env.VERSION;
+            fs.writeFileSync("wails.json", JSON.stringify(config, null, 2) + "\n");
+          '
+          echo "wails.json productVersion = $(node -p "require('./wails.json').info.productVersion")"
+
+      - name: Build Linux packages
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          BROWSERSLIST_IGNORE_OLD_DATA: "1"
+        run: |
+          set -euo pipefail
+          args=(--arch "${{ matrix.arch }}")
+          if [[ -n "${VERSION:-}" ]]; then
+            args+=(--version "$VERSION")
+          fi
+          bash publish/linux/publish-linux.sh "${args[@]}"
+
+      - name: Validate deb package metadata
+        run: |
+          set -euo pipefail
+          deb_file="$(ls -1 publish/output/*_${{ matrix.arch }}.deb | head -n 1)"
+          echo "Validating: $deb_file"
+          dpkg-deb -I "$deb_file"
+          dpkg-deb -c "$deb_file" >/dev/null
+
+      - name: Validate tar package layout
+        run: |
+          set -euo pipefail
+          tar_file="$(ls -1 publish/output/AntBrowser-*-linux-${{ matrix.arch }}.tar.gz | head -n 1)"
+          validate_dir="$(mktemp -d)"
+          echo "Validating: $tar_file"
+          tar -xzf "$tar_file" -C "$validate_dir"
+          test -x "$validate_dir/ant-chrome"
+          test -x "$validate_dir/bin/xray"
+          test -x "$validate_dir/bin/sing-box"
+          test -f "$validate_dir/config.yaml"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ant-browser-linux-${{ matrix.arch }}
+          path: |
+            publish/output/*_${{ matrix.arch }}.deb
+            publish/output/*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error

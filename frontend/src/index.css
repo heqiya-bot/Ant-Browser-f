@@ -1,0 +1,517 @@
+/* 引入主题样式 - 必须在最前面 */
+@import './shared/theme/themes/index.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans SC', sans-serif;
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  line-height: 1.5;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* 选中文本样式 */
+::selection {
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+
+/* 滚动条样式 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-muted);
+}
+
+/* 聚焦样式 */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 链接样式 */
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 按钮重置（边框交由 Tailwind preflight 与 border 工具类控制，此处声明 border:none 会压掉 .border 类） */
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* 输入框重置 */
+input, select, textarea {
+  font: inherit;
+}
+
+/* 动画 */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { 
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to { 
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.2s ease-out;
+}
+
+.animate-slide-up {
+  animation: slideUp 0.3s ease-out;
+}
+
+.animate-pulse {
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* 文本截断 */
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 图标样式 */
+.fallback-logo .fallback-content {
+  display: block;
+}
+
+/* 新增动画 */
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-scale-in {
+  animation: scaleIn 0.2s ease-out;
+}
+
+.animate-slide-in-right {
+  animation: slideInRight 0.3s ease-out;
+}
+
+/* 遮罩只做透明度呼吸，不做全屏 backdrop-filter / 背景位移动画：
+   WebView2 在禁用 GPU 时会把整屏虚化逐帧重算，弹窗一出现就卡成幻灯片。 */
+@keyframes modalBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalBackdropOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes modalOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.99);
+  }
+}
+
+.modal-backdrop {
+  /* 渐变、尺寸、位置与原来完全一致，只去掉 backdrop-filter 虚化 */
+  background: linear-gradient(135deg, rgb(15 23 42 / 0.16), rgb(0 0 0 / 0.46) 54%, rgb(15 23 42 / 0.52));
+  background-size: 180% 180%;
+  background-position: 50% 50%;
+  will-change: opacity;
+}
+
+.animate-modal-backdrop-in {
+  animation: modalBackdropIn 0.68s ease-in-out both;
+}
+
+.animate-modal-backdrop-out {
+  animation: modalBackdropOut 0.68s ease-in-out both;
+}
+
+.animate-modal-in {
+  animation: modalIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-out {
+  animation: modalOut 0.38s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes modalSurfaceSheenIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-36%, 0, 0) scale(1.04);
+  }
+  45% {
+    opacity: 0.08;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(36%, 0, 0) scale(1.04);
+  }
+}
+
+@keyframes modalSurfaceSheenOut {
+  from {
+    opacity: 0.03;
+    transform: translate3d(6%, 0, 0) scale(1.02);
+  }
+  48% {
+    opacity: 0.06;
+    transform: translate3d(24%, 0, 0) scale(1.02);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(42%, 0, 0) scale(1.02);
+  }
+}
+
+.modal-surface {
+  background:
+    linear-gradient(135deg, rgb(255 255 255 / 0.05), transparent 42%),
+    var(--color-bg-elevated);
+  isolation: isolate;
+  overflow: hidden;
+  will-change: opacity, transform;
+}
+
+.modal-surface::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: linear-gradient(112deg, transparent 18%, rgb(255 255 255 / 0.08) 49%, transparent 82%);
+  content: '';
+  pointer-events: none;
+  transform: translate3d(-36%, 0, 0) scale(1.04);
+}
+
+.modal-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
+.animate-modal-in::after {
+  animation: modalSurfaceSheenIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-out::after {
+  animation: modalSurfaceSheenOut 0.38s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+/* 弹窗动效 */
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, -4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes toastOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(6px, -2px, 0) scale(0.99);
+  }
+}
+
+@keyframes toastSuccessOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -2px, 0) scale(0.99);
+  }
+}
+
+/* 焦点遮罩同理：模糊半径必须静态，动画只驱动 opacity，
+   否则每帧都要按新半径重算整屏虚化（GPU 关闭时代价极高） */
+@keyframes toastFocusIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes toastFocusOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes toastErrorRing {
+  0% {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  24% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+
+.animate-toast-in {
+  animation: toastIn 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-toast-out {
+  animation: toastOut 0.32s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.animate-toast-success-out {
+  animation: toastSuccessOut 0.56s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+.toast-card {
+  border-color: var(--color-border-strong);
+  /* 背景是不透明的 --color-bg-surface，此前的 blur(14px) 只会被完全遮住，
+     属于纯软件渲染下的白付成本，已移除 */
+  background: var(--color-bg-surface);
+  box-shadow: 0 18px 42px rgb(15 23 42 / 0.14), 0 1px 0 rgb(255 255 255 / 0.72) inset;
+}
+
+[data-theme='dark'] .toast-card {
+  box-shadow: 0 18px 42px rgb(0 0 0 / 0.42), 0 1px 0 rgb(255 255 255 / 0.06) inset;
+}
+
+.toast-success {
+  border-color: rgb(34 197 94 / 0.4);
+  background: linear-gradient(90deg, rgb(34 197 94 / 0.1), transparent 68%), var(--color-bg-surface);
+}
+
+.toast-info {
+  border-color: rgb(59 130 246 / 0.4);
+  background: linear-gradient(90deg, rgb(59 130 246 / 0.08), transparent 68%), var(--color-bg-surface);
+}
+
+.toast-warning {
+  border-color: rgb(245 158 11 / 0.55);
+  background: linear-gradient(90deg, rgb(245 158 11 / 0.12), transparent 68%), var(--color-bg-surface);
+}
+
+.toast-error {
+  border-color: var(--color-error);
+  background: linear-gradient(90deg, rgb(239 68 68 / 0.14), transparent 68%), var(--color-bg-surface);
+  box-shadow: 0 18px 42px rgb(127 29 29 / 0.2), 0 0 0 1px rgb(239 68 68 / 0.16);
+}
+
+.toast-error::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgb(239 68 68 / 0.8);
+  border-radius: inherit;
+  content: '';
+  pointer-events: none;
+  animation: toastErrorRing 0.85s ease-out 0.04s both;
+}
+
+/* 通知聚焦遮罩：只做纯色变暗，不再对整屏做 backdrop-filter。
+   全屏虚化在关闭 GPU 的 WebView2 上是每次通知都付一次的整屏软件模糊，
+   而 alpha 只有 0.04~0.12，去掉后观感几乎无差别。 */
+.toast-focus-backdrop {
+  --toast-focus-rgb: 15 23 42;
+  --toast-focus-alpha: 0.04;
+  background: rgb(var(--toast-focus-rgb) / var(--toast-focus-alpha));
+  animation: toastFocusIn 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+[data-theme='dark'] .toast-focus-backdrop {
+  --toast-focus-rgb: 0 0 0;
+}
+
+.toast-focus-backdrop.toast-focus-leaving {
+  animation: toastFocusOut 0.36s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.toast-focus-backdrop.toast-focus-success.toast-focus-leaving {
+  animation-duration: 0.46s;
+}
+
+.toast-focus-success {
+  --toast-focus-alpha: 0.035;
+}
+
+.toast-focus-info {
+  --toast-focus-alpha: 0.055;
+}
+
+.toast-focus-warning {
+  --toast-focus-alpha: 0.085;
+}
+
+.toast-focus-error {
+  --toast-focus-alpha: 0.12;
+  animation-duration: 0.36s;
+}
+
+.toast-focus-backdrop.toast-focus-error.toast-focus-leaving {
+  animation-duration: 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-toast-in,
+  .animate-toast-out,
+  .animate-toast-success-out,
+  .animate-modal-backdrop-in,
+  .animate-modal-backdrop-out,
+  .animate-modal-in,
+  .animate-modal-out,
+  .animate-modal-in::after,
+  .animate-modal-out::after,
+  .toast-focus-backdrop,
+  .toast-focus-backdrop.toast-focus-leaving,
+  .toast-error::after {
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* 抽屉动画 */
+@keyframes slideInLeft {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideInTop {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideInBottom {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-in-left {
+  animation: slideInLeft 0.3s ease-out;
+}
+
+.animate-slide-in-top {
+  animation: slideInTop 0.3s ease-out;
+}
+
+.animate-slide-in-bottom {
+  animation: slideInBottom 0.3s ease-out;
+}

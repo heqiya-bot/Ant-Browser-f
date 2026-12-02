@@ -1,0 +1,126 @@
+name: Publish macOS Packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 版本号，例如 1.9.1；留空则读取 wails.json
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，例如 1.9.1；留空则读取 wails.json
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+
+      - name: Add Go bin to PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve package version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [[ -z "$version" && "$GITHUB_REF_NAME" =~ ^[vV]?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?) ]]; then
+            version="${BASH_REMATCH[1]}"
+          fi
+          if [[ -z "$version" ]]; then
+            version="$(node -p "require('./wails.json').info.productVersion" 2>/dev/null || true)"
+          fi
+          if [[ -z "$version" ]]; then
+            echo "::error::无法从 ref '$GITHUB_REF_NAME' 解析版本号，请在 workflow_dispatch 中显式传 version"
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "package version: $version"
+
+      # 版本以 tag / workflow_dispatch 输入为准：构建前写进 wails.json，
+      # 这样单分支发预览版时不用为了版本号再单独提交一次。
+      - name: Apply package version
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const config = JSON.parse(fs.readFileSync("wails.json", "utf8"));
+            config.info = config.info || {};
+            config.info.productVersion = process.env.VERSION;
+            fs.writeFileSync("wails.json", JSON.stringify(config, null, 2) + "\n");
+          '
+          echo "wails.json productVersion = $(node -p "require('./wails.json').info.productVersion")"
+
+      - name: Build unsigned macOS package
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          args=(--arch "${{ matrix.arch }}")
+          if [[ -n "$VERSION" ]]; then
+            args+=(--version "$VERSION")
+          fi
+          bash publish/mac/publish-mac.sh "${args[@]}"
+
+      - name: Validate app bundle
+        run: |
+          set -euo pipefail
+          app_path="$(ls -1d publish/output/AntBrowser-*-macos-${{ matrix.arch }}.app | head -n 1)"
+          zip_path="$(ls -1 publish/output/AntBrowser-*-macos-${{ matrix.arch }}.zip | head -n 1)"
+          echo "Validating: $app_path"
+          test -x "$app_path/Contents/MacOS/ant-chrome"
+          test -x "$app_path/Contents/MacOS/bin/xray"
+          test -x "$app_path/Contents/MacOS/bin/sing-box"
+          plutil -lint "$app_path/Contents/Info.plist"
+          ditto -x -k "$zip_path" /tmp/ant-browser-macos-validate
+          test -x "/tmp/ant-browser-macos-validate/$(basename "$app_path")/Contents/MacOS/ant-chrome"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ant-browser-macos-${{ matrix.arch }}
+          path: |
+            publish/output/AntBrowser-*-macos-${{ matrix.arch }}.app
+            publish/output/AntBrowser-*-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
