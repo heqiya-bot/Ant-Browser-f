@@ -1,17 +1,22 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"ant-chrome/backend/internal/config"
 )
 
 // 第一层分组优选：把「一个第一层」换成「一组第一层」，由 Xray 自己的
 // observatory（探活）+ balancer（leastPing）在每个成员上跑「第一层→第二层」的
-// 完整链路，天然包含两段延迟之和；探活失败/超时的成员被自动剔除，全挂时回落到 direct。
+// 完整链路，天然包含两段延迟之和；探活失败/超时的成员被自动剔除。
+// 注意：分组模式不设 fallbackTag——全组不可用时宁可失败，也不回落到 direct（否则会泄露本机真实 IP）。
 const (
 	chainGroupProbeURL      = "http://cp.cloudflare.com/generate_204"
 	chainGroupProbeInterval = "30s"
@@ -117,6 +122,87 @@ func chainGroupStandardHop(raw string) (chainSocks5Hop, bool) {
 }
 
 // buildChainGroupPlan 生成 N 组「第一层成员 + 落地出口」以及配套的 balancer / observatory。
+// chainGroupWarmupTimeout 分组模式桥接启动后等待第一个可用成员的时限。
+// 没有预热时，leastPing 在观测数据为空的那一刻没有候选，请求会直接失败（"no available outbound"），
+// 表现为启动后头一两秒的测速/检测报 general SOCKS server failure。
+const (
+	chainGroupWarmupTimeout = 6 * time.Second
+	chainGroupWarmupStep    = 300 * time.Millisecond
+)
+
+// warmupChainGroup 反复通过桥接做一次 SOCKS5 握手，直到成功或超时。
+// 返回 true 表示至少有一次握手成功（balancer 已有可用成员）。
+func warmupChainGroup(ctx context.Context, socksURL string) bool {
+	addr := strings.TrimPrefix(strings.TrimPrefix(socksURL, "socks5h://"), "socks5://")
+	if addr == "" {
+		return false
+	}
+	deadline := time.Now().Add(chainGroupWarmupTimeout)
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		if probeSocksConnect(addr, "cp.cloudflare.com:80", 3*time.Second) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-time.After(chainGroupWarmupStep):
+		case <-ctxDone(ctx):
+			return false
+		}
+	}
+}
+
+func ctxDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
+}
+
+// probeSocksConnect 做一次最小 SOCKS5 CONNECT 握手（无认证），只判通断。
+func probeSocksConnect(proxyAddr, target string, timeout time.Duration) bool {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", proxyAddr, timeout)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return false
+	}
+	reply := make([]byte, 2)
+	if _, err := io.ReadFull(conn, reply); err != nil || reply[0] != 0x05 || reply[1] != 0x00 {
+		return false
+	}
+	req := []byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}
+	req = append(req, []byte(host)...)
+	req = append(req, byte(port>>8), byte(port&0xff))
+	if _, err := conn.Write(req); err != nil {
+		return false
+	}
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(conn, head); err != nil {
+		return false
+	}
+	if head[0] != 0x05 || head[1] != 0x00 {
+		return false
+	}
+	return true
+}
+
 func buildChainGroupPlan(cfg *chainSocks5Config, nodes []chainGroupNode) ([]interface{}, map[string]interface{}, map[string]interface{}) {
 	outbounds := make([]interface{}, 0, len(nodes)*2)
 	selectors := make([]string, 0, len(nodes))
@@ -146,10 +232,9 @@ func buildChainGroupPlan(cfg *chainSocks5Config, nodes []chainGroupNode) ([]inte
 		},
 		"balancers": []interface{}{
 			map[string]interface{}{
-				"tag":         "relay",
-				"selector":    selectors,
-				"strategy":    map[string]interface{}{"type": "leastPing"},
-				"fallbackTag": "direct",
+				"tag":      "relay",
+				"selector": selectors,
+				"strategy": map[string]interface{}{"type": "leastPing"},
 			},
 		},
 	}

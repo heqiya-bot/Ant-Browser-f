@@ -76,8 +76,11 @@ func TestBuildChainGroupPlanShape(t *testing.T) {
 		t.Fatalf("缺少 balancer: %#v", routing)
 	}
 	balancer := balancers[0].(map[string]interface{})
-	if balancer["tag"] != "relay" || balancer["fallbackTag"] != "direct" {
+	if balancer["tag"] != "relay" {
 		t.Fatalf("balancer 定义异常: %#v", balancer)
+	}
+	if fallback, hasFallback := balancer["fallbackTag"]; hasFallback {
+		t.Fatalf("分组模式不能回落 direct，否则会泄露本机真实 IP: %#v", fallback)
 	}
 	strategy, _ := balancer["strategy"].(map[string]interface{})
 	if strategy["type"] != "leastPing" {

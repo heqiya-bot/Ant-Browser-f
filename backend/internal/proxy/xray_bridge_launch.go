@@ -39,6 +39,8 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 		preferredPort int
 		// keyExtra 参与桥接 key 计算：分组模式把成员身份算进去，订阅刷新后成员变化即可重建桥接。
 		keyExtra string
+		// groupMode 标记本次桥接走的是「第一层分组」模式，启动后需要预热再来放行。
+		groupMode bool
 	)
 
 	if IsChainSocks5Proxy(src) {
@@ -56,6 +58,7 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 				return "", "", err
 			}
 			outbounds, routing, observatory = buildChainGroupPlan(chainCfg, groupNodes)
+			groupMode = true
 			memberIDs := make([]string, 0, len(groupNodes))
 			for _, node := range groupNodes {
 				memberIDs = append(memberIDs, node.ProxyID)
@@ -165,6 +168,14 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 			}
 			if bridge != nil {
 				go m.watchBridge(bridge, key)
+			}
+			if groupMode {
+				started := time.Now()
+				if warmupChainGroup(ctx, socksURL) {
+					log.Info("链式第一层分组预热完成", logger.F("elapsed_ms", time.Since(started).Milliseconds()))
+				} else {
+					log.Warn("链式第一层分组预热超时，暂无可用成员", logger.F("elapsed_ms", time.Since(started).Milliseconds()))
+				}
 			}
 			return socksURL, key, nil
 		}
@@ -586,6 +597,3 @@ func (m *XrayManager) logBridgeStartupError(log *logger.Logger, cfgPath string, 
 		log.Error("xray error.log", logger.F("output", string(errContent)))
 	}
 }
-
-
-
