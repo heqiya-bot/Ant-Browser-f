@@ -213,20 +213,29 @@ func chainGroupSelectFixture(n int, failed map[int]bool, testedAt string) []conf
 	return proxies
 }
 
-func TestSelectChainGroupNodesDropsFailedMinority(t *testing.T) {
-	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
-	now := time.Now().Format(time.RFC3339)
-	proxies := chainGroupSelectFixture(12, map[int]bool{0: true, 3: true}, now)
+func chainGroupCfg() *chainSocks5Config {
+	return &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+}
 
-	sel := selectChainGroupNodes(cfg, proxies, "")
-	if sel.Total != 12 {
-		t.Fatalf("Total 应为 12，实际 %d", sel.Total)
+// 25 个以内：不剔除、不截断。
+func TestSelectChainGroupNodesKeepsSmallGroupUntouched(t *testing.T) {
+	now := time.Now().Format(time.RFC3339)
+	proxies := chainGroupSelectFixture(20, map[int]bool{0: true, 1: true, 2: true}, now)
+
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if sel.Total != 20 || len(sel.Nodes) != 20 || sel.DroppedBad != 0 || sel.Trimmed != 0 {
+		t.Fatalf("20 人的组应原样保留，实际 total=%d kept=%d dropped=%d trimmed=%d", sel.Total, len(sel.Nodes), sel.DroppedBad, sel.Trimmed)
 	}
-	if sel.DroppedBad != 2 || len(sel.Nodes) != 10 {
-		t.Fatalf("应剔除 2 个失败成员、保留 10 个，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
-	}
-	if sel.AllFailed {
-		t.Fatalf("少数派失败不应被判定为全组失败")
+}
+
+// 少数派失败：剔除，且剔除后仍高于 25。
+func TestSelectChainGroupNodesDropsFailedMinority(t *testing.T) {
+	now := time.Now().Format(time.RFC3339)
+	proxies := chainGroupSelectFixture(30, map[int]bool{0: true, 3: true}, now)
+
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if sel.DroppedBad != 2 || len(sel.Nodes) != 28 {
+		t.Fatalf("应剔除 2 个、保留 28 个，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
 	}
 	for _, node := range sel.Nodes {
 		if node.ProxyID == "p00" || node.ProxyID == "p03" {
@@ -235,87 +244,57 @@ func TestSelectChainGroupNodesDropsFailedMinority(t *testing.T) {
 	}
 }
 
+// 剔除后会跌破 25：整轮放弃剔除。
+func TestSelectChainGroupNodesAbandonsPruneBelowFloor(t *testing.T) {
+	now := time.Now().Format(time.RFC3339)
+	failed := map[int]bool{}
+	for i := 0; i < 10; i++ {
+		failed[i] = true
+	}
+	proxies := chainGroupSelectFixture(30, failed, now)
+
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if sel.DroppedBad != 0 || len(sel.Nodes) != 30 {
+		t.Fatalf("剔除后只剩 20 个（<25），应放弃剔除，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	}
+}
+
+// 全组失败：按断网处理，不剔除。
 func TestSelectChainGroupNodesKeepsAllWhenAllFailed(t *testing.T) {
-	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
 	now := time.Now().Format(time.RFC3339)
 	all := map[int]bool{}
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 30; i++ {
 		all[i] = true
 	}
-	proxies := chainGroupSelectFixture(6, all, now)
+	proxies := chainGroupSelectFixture(30, all, now)
 
-	sel := selectChainGroupNodes(cfg, proxies, "")
-	if !sel.AllFailed {
-		t.Fatalf("全组测速失败应标记 AllFailed（本机断网）")
-	}
-	if sel.DroppedBad != 0 || len(sel.Nodes) != 6 {
-		t.Fatalf("全组失败时一个都不能删，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if !sel.AllFailed || sel.DroppedBad != 0 || len(sel.Nodes) != 30 {
+		t.Fatalf("全组失败应保留全部并标记 AllFailed，实际 all_failed=%v dropped=%d kept=%d", sel.AllFailed, sel.DroppedBad, len(sel.Nodes))
 	}
 }
 
+// 过期失败记录不参与判断。
 func TestSelectChainGroupNodesIgnoresStaleFailures(t *testing.T) {
-	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
 	old := time.Now().Add(-10 * time.Hour).Format(time.RFC3339)
-	proxies := chainGroupSelectFixture(5, map[int]bool{0: true, 1: true}, old)
+	proxies := chainGroupSelectFixture(30, map[int]bool{0: true, 1: true}, old)
 
-	sel := selectChainGroupNodes(cfg, proxies, "")
-	if sel.DroppedBad != 0 || len(sel.Nodes) != 5 {
-		t.Fatalf("超过窗口的失败记录不应剔除成员，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if sel.DroppedBad != 0 || len(sel.Nodes) != 30 {
+		t.Fatalf("超过 6 小时的失败记录不应剔除成员，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
 	}
 }
 
-func TestSelectChainGroupNodesCapsMembers(t *testing.T) {
-	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+// 超过 50 个：按延迟升序保留最低的 50 个。
+func TestSelectChainGroupNodesCapsToFiftyByLatency(t *testing.T) {
 	now := time.Now().Format(time.RFC3339)
-	total := chainGroupMaxMembers + 24
-	proxies := chainGroupSelectFixture(total, nil, now)
-
-	sel := selectChainGroupNodes(cfg, proxies, "")
-	if len(sel.Nodes) != chainGroupMaxMembers || sel.Trimmed != 24 {
-		t.Fatalf("应裁到 %d 个、trimmed=24，实际 kept=%d trimmed=%d", chainGroupMaxMembers, len(sel.Nodes), sel.Trimmed)
-	}
-	seen := map[string]bool{}
-	for _, node := range sel.Nodes {
-		if seen[node.ProxyID] {
-			t.Fatalf("窗口内出现重复成员 %s", node.ProxyID)
-		}
-		seen[node.ProxyID] = true
-	}
-}
-
-func TestSelectChainGroupNodesKeepsWholeGroupUnderCap(t *testing.T) {
-	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
-	now := time.Now().Format(time.RFC3339)
-	// 66 个成员（用户实际的分组规模）必须全部保留，一个都不能被裁。
 	proxies := chainGroupSelectFixture(66, nil, now)
 
-	sel := selectChainGroupNodes(cfg, proxies, "")
-	if len(sel.Nodes) != 66 || sel.Trimmed != 0 {
-		t.Fatalf("66 人的组不应被裁剪，实际 kept=%d trimmed=%d", len(sel.Nodes), sel.Trimmed)
+	sel := selectChainGroupNodes(chainGroupCfg(), proxies, "")
+	if len(sel.Nodes) != chainGroupMaxMembers || sel.Trimmed != 16 {
+		t.Fatalf("66 人应裁到 %d 个、trimmed=16，实际 kept=%d trimmed=%d", chainGroupMaxMembers, len(sel.Nodes), sel.Trimmed)
 	}
-}
-
-func TestRotateChainGroupWindowCoversAllMembers(t *testing.T) {
-	nodes := make([]chainGroupNode, 0, 10)
-	for i := 0; i < 10; i++ {
-		nodes = append(nodes, chainGroupNode{ProxyID: fmt.Sprintf("p%02d", i), LatencyMs: int64(100 + i), LastTestOk: true})
-	}
-	seen := map[string]bool{}
-	for bucket := int64(0); bucket < int64(len(nodes)); bucket++ {
-		window := rotateChainGroupWindow(nodes, 4, bucket)
-		if len(window) != 4 {
-			t.Fatalf("bucket=%d 窗口长度应为 4，实际 %d", bucket, len(window))
-		}
-		inWindow := map[string]bool{}
-		for _, node := range window {
-			if inWindow[node.ProxyID] {
-				t.Fatalf("bucket=%d 窗口内重复: %s", bucket, node.ProxyID)
-			}
-			inWindow[node.ProxyID] = true
-			seen[node.ProxyID] = true
-		}
-	}
-	if len(seen) != len(nodes) {
-		t.Fatalf("轮换若干轮后应覆盖全部 %d 个成员，实际只覆盖 %d 个", len(nodes), len(seen))
+	if sel.Nodes[0].LatencyMs != 100 || sel.Nodes[len(sel.Nodes)-1].LatencyMs != int64(100+chainGroupMaxMembers-1) {
+		t.Fatalf("应按延迟升序保留头部: first=%d last=%d", sel.Nodes[0].LatencyMs, sel.Nodes[len(sel.Nodes)-1].LatencyMs)
 	}
 }

@@ -36,14 +36,13 @@ type chainGroupNode struct {
 	LastTestedAt string
 }
 
-// chainGroupMaxMembers 分组模式的候选上限，只作为超大分组的防爆保护。
-// 66 个成员的组完全放得下，不需要裁；真正需要收缩的是几百个节点的订阅。
-// 超过上限时按时间片轮换窗口，保证每个成员迟早都会被 observatory 实测到，
-// 不会出现「排在后面就永远不被测」的饥饿。
-const chainGroupMaxMembers = 96
+// chainGroupMaxMembers 分组模式的候选上限：按延迟升序只保留最低的 50 个。
+// 50 是「够用但不臃肿」的经验值——观测队列、配置体积、探活压力都在可控范围。
+const chainGroupMaxMembers = 50
 
-// chainGroupRotateBucket 轮换窗口的时间片长度：每次重建桥接按当前时间片平移一次窗口。
-const chainGroupRotateBucket = 30 * time.Minute
+// chainGroupMinKeep 可用成员下限：低于这个数量就不再做任何剔除/截断。
+// 25 个以内全量参与，避免把组削到只剩几个节点后，一出问题就整组不可用。
+const chainGroupMinKeep = 25
 
 // chainGroupHealthWindow 只采信最近这段时间内的单节点测速结果；更早的结果视为未知，
 // 避免拿几天前断网时的失败记录把好节点永久判死。
@@ -59,14 +58,20 @@ type chainGroupSelection struct {
 	AllFailed    bool // 组内全员测速失败：按「本机断网」处理，不做任何剔除
 }
 
-// selectChainGroupNodes 在 resolveChainGroupNodes 的基础上做两件事：
-//  1. 剔除「最近一次单节点测速明确失败」的成员 —— 但那必须是少数派；
-//     如果全组都失败，说明是本机断网/订阅源不可达，此时一个都不动。
-//  2. 把候选数量压到 chainGroupMaxMembers，按延迟从低到高保留头部。
+// selectChainGroupNodes 在 resolveChainGroupNodes 的基础上做裁剪，规则按顺序：
+//  1. 组内可用成员 ≤ chainGroupMinKeep（25）个：一个都不动，全量参与。
+//  2. 剔除「最近一次单节点测速明确失败」的成员；但如果全组都失败，视为本机断网，不剔除。
+//  3. 剔除后如果不足 25 个，则放弃剔除（宁可多带几个坏节点，也不能把候选打到 25 以下）。
+//  4. 仍超过 50 个时，按延迟从低到高只保留前 50 个。
 func selectChainGroupNodes(cfg *chainSocks5Config, proxies []config.BrowserProxy, selfProxyID string) chainGroupSelection {
 	all := resolveChainGroupNodes(cfg, proxies, selfProxyID)
 	sel := chainGroupSelection{Total: len(all)}
 	if len(all) == 0 {
+		return sel
+	}
+	// 25 个以内：不剔除、不截断。
+	if len(all) <= chainGroupMinKeep {
+		sel.Nodes = all
 		return sel
 	}
 
@@ -91,24 +96,30 @@ func selectChainGroupNodes(cfg *chainSocks5Config, proxies []config.BrowserProxy
 	// 全员失败 = 断网，不做剔除（否则一次网络故障就会把整组清空）。
 	if failed == 0 || failed == len(all) {
 		sel.AllFailed = failed == len(all)
-		sel.Nodes = capChainGroupNodes(all, chainGroupMaxMembers, &sel)
+		sel.Nodes = capChainGroupNodes(all, &sel)
 		return sel
 	}
 
 	kept := make([]chainGroupNode, 0, len(all))
 	for _, node := range all {
 		if bad(node) {
-			sel.DroppedBad++
 			continue
 		}
 		kept = append(kept, node)
 	}
-	sel.Nodes = capChainGroupNodes(kept, chainGroupMaxMembers, &sel)
+	// 剔除后跌破下限：整轮放弃剔除，保留原样。
+	if len(kept) < chainGroupMinKeep {
+		sel.Nodes = capChainGroupNodes(all, &sel)
+		return sel
+	}
+	sel.DroppedBad = failed
+	sel.Nodes = capChainGroupNodes(kept, &sel)
 	return sel
 }
 
-// capChainGroupNodes 按「有延迟的优先且延迟升序 → 未测过的 → 其余」排序后截断。
-func capChainGroupNodes(nodes []chainGroupNode, limit int, sel *chainGroupSelection) []chainGroupNode {
+// capChainGroupNodes 按「有延迟的优先且延迟升序 → 未测过的 → 其余」排序，
+// 超过 chainGroupMaxMembers 时只保留延迟最低的前 50 个。
+func capChainGroupNodes(nodes []chainGroupNode, sel *chainGroupSelection) []chainGroupNode {
 	rank := func(node chainGroupNode) int {
 		switch {
 		case node.LatencyMs > 0 && node.LastTestOk:
@@ -131,40 +142,13 @@ func capChainGroupNodes(nodes []chainGroupNode, limit int, sel *chainGroupSelect
 		}
 		return false
 	})
-	if limit > 0 && len(sorted) > limit {
+	if len(sorted) > chainGroupMaxMembers {
 		if sel != nil {
-			sel.Trimmed = len(sorted) - limit
+			sel.Trimmed = len(sorted) - chainGroupMaxMembers
 		}
-		sorted = rotateChainGroupWindow(sorted, limit, rotationBucket())
+		sorted = sorted[:chainGroupMaxMembers]
 	}
 	return sorted
-}
-
-// rotationBucket 当前时间片序号，用于把被裁掉的成员轮换回来。
-func rotationBucket() int64 {
-	return time.Now().Unix() / int64(chainGroupRotateBucket/time.Second)
-}
-
-// rotateChainGroupWindow 从已排序的候选里取 limit 个，起点按时间片平移并环绕。
-// 这样被裁掉的成员下一轮会回到窗口里，不会因为「上次没排进前 N」就永远失去被探活的机会。
-func rotateChainGroupWindow(nodes []chainGroupNode, limit int, bucket int64) []chainGroupNode {
-	total := len(nodes)
-	if limit <= 0 || total <= limit {
-		return nodes
-	}
-	offset := 0
-	if bucket != 0 {
-		offset = int((bucket * int64(limit)) % int64(total))
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	window := make([]chainGroupNode, 0, limit)
-	window = append(window, nodes[offset:]...)
-	if len(window) < limit {
-		window = append(window, nodes[:limit-len(window)]...)
-	}
-	return window[:limit]
 }
 
 func parseChainGroupTime(raw string) (time.Time, error) {
