@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"ant-chrome/backend/internal/config"
 )
@@ -185,5 +187,93 @@ func TestBuildChainGroupPlanSingleMember(t *testing.T) {
 	}
 	if routing == nil || observatory == nil {
 		t.Fatal("单成员也应带 balancer 与 observatory")
+	}
+}
+
+func chainGroupSelectFixture(n int, failed map[int]bool, testedAt string) []config.BrowserProxy {
+	proxies := make([]config.BrowserProxy, 0, n)
+	for i := 0; i < n; i++ {
+		proxyID := fmt.Sprintf("p%02d", i)
+		item := config.BrowserProxy{
+			ProxyId:      proxyID,
+			ProxyName:    proxyID,
+			GroupName:    "g",
+			ProxyConfig:  fmt.Sprintf("socks5://10.0.0.%d:1080", i+1),
+			LastTestedAt: testedAt,
+		}
+		if failed != nil && failed[i] {
+			item.LastTestOk = false
+			item.LastLatencyMs = 0
+		} else {
+			item.LastTestOk = true
+			item.LastLatencyMs = int64(100 + i)
+		}
+		proxies = append(proxies, item)
+	}
+	return proxies
+}
+
+func TestSelectChainGroupNodesDropsFailedMinority(t *testing.T) {
+	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+	now := time.Now().Format(time.RFC3339)
+	proxies := chainGroupSelectFixture(12, map[int]bool{0: true, 3: true}, now)
+
+	sel := selectChainGroupNodes(cfg, proxies, "")
+	if sel.Total != 12 {
+		t.Fatalf("Total 应为 12，实际 %d", sel.Total)
+	}
+	if sel.DroppedBad != 2 || len(sel.Nodes) != 10 {
+		t.Fatalf("应剔除 2 个失败成员、保留 10 个，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	}
+	if sel.AllFailed {
+		t.Fatalf("少数派失败不应被判定为全组失败")
+	}
+	for _, node := range sel.Nodes {
+		if node.ProxyID == "p00" || node.ProxyID == "p03" {
+			t.Fatalf("失败成员 %s 不应进入候选", node.ProxyID)
+		}
+	}
+}
+
+func TestSelectChainGroupNodesKeepsAllWhenAllFailed(t *testing.T) {
+	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+	now := time.Now().Format(time.RFC3339)
+	all := map[int]bool{}
+	for i := 0; i < 6; i++ {
+		all[i] = true
+	}
+	proxies := chainGroupSelectFixture(6, all, now)
+
+	sel := selectChainGroupNodes(cfg, proxies, "")
+	if !sel.AllFailed {
+		t.Fatalf("全组测速失败应标记 AllFailed（本机断网）")
+	}
+	if sel.DroppedBad != 0 || len(sel.Nodes) != 6 {
+		t.Fatalf("全组失败时一个都不能删，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	}
+}
+
+func TestSelectChainGroupNodesIgnoresStaleFailures(t *testing.T) {
+	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+	old := time.Now().Add(-10 * time.Hour).Format(time.RFC3339)
+	proxies := chainGroupSelectFixture(5, map[int]bool{0: true, 1: true}, old)
+
+	sel := selectChainGroupNodes(cfg, proxies, "")
+	if sel.DroppedBad != 0 || len(sel.Nodes) != 5 {
+		t.Fatalf("超过窗口的失败记录不应剔除成员，实际 dropped=%d kept=%d", sel.DroppedBad, len(sel.Nodes))
+	}
+}
+
+func TestSelectChainGroupNodesCapsMembers(t *testing.T) {
+	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+	now := time.Now().Format(time.RFC3339)
+	proxies := chainGroupSelectFixture(40, nil, now)
+
+	sel := selectChainGroupNodes(cfg, proxies, "")
+	if len(sel.Nodes) != chainGroupMaxMembers || sel.Trimmed != 40-chainGroupMaxMembers {
+		t.Fatalf("应裁到 %d 个、trimmed=%d，实际 kept=%d trimmed=%d", chainGroupMaxMembers, 40-chainGroupMaxMembers, len(sel.Nodes), sel.Trimmed)
+	}
+	if sel.Nodes[0].LatencyMs != 100 || sel.Nodes[len(sel.Nodes)-1].LatencyMs != int64(100+chainGroupMaxMembers-1) {
+		t.Fatalf("候选应按延迟升序保留头部: first=%d last=%d", sel.Nodes[0].LatencyMs, sel.Nodes[len(sel.Nodes)-1].LatencyMs)
 	}
 }

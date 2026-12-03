@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,123 @@ type chainGroupNode struct {
 	ProxyID   string
 	ProxyName string
 	Outbound  map[string]interface{}
+	// LatencyMs / LastTestOk / LastTestedAt 来自代理池最近一次单节点测速，用于候选裁剪。
+	LatencyMs    int64
+	LastTestOk   bool
+	LastTestedAt string
+}
+
+// chainGroupMaxMembers 分组模式的候选上限。66 个成员的组会让配置膨胀、探活压力翻倍，
+// 而且真正需要参与 leastPing 的只是头部节点，这里按「最近一次测速延迟」取前 N 个。
+const chainGroupMaxMembers = 24
+
+// chainGroupHealthWindow 只采信最近这段时间内的单节点测速结果；更早的结果视为未知，
+// 避免拿几天前断网时的失败记录把好节点永久判死。
+const chainGroupHealthWindow = 6 * time.Hour
+
+// chainGroupSelection 是一次分组裁剪的结果与统计，便于写日志。
+type chainGroupSelection struct {
+	Nodes        []chainGroupNode
+	Total        int  // 组内可用成员总数（转换成功、排除链式/直连之后）
+	DroppedBad   int  // 因最近测速失败被剔除
+	DroppedStale int  // 因节点已不在订阅源被剔除
+	Trimmed      int  // 因超出候选上限被裁掉
+	AllFailed    bool // 组内全员测速失败：按「本机断网」处理，不做任何剔除
+}
+
+// selectChainGroupNodes 在 resolveChainGroupNodes 的基础上做两件事：
+//  1. 剔除「最近一次单节点测速明确失败」的成员 —— 但那必须是少数派；
+//     如果全组都失败，说明是本机断网/订阅源不可达，此时一个都不动。
+//  2. 把候选数量压到 chainGroupMaxMembers，按延迟从低到高保留头部。
+func selectChainGroupNodes(cfg *chainSocks5Config, proxies []config.BrowserProxy, selfProxyID string) chainGroupSelection {
+	all := resolveChainGroupNodes(cfg, proxies, selfProxyID)
+	sel := chainGroupSelection{Total: len(all)}
+	if len(all) == 0 {
+		return sel
+	}
+
+	now := time.Now()
+	bad := func(node chainGroupNode) bool {
+		if strings.TrimSpace(node.LastTestedAt) == "" || node.LatencyMs > 0 || node.LastTestOk {
+			return false
+		}
+		testedAt, err := parseChainGroupTime(node.LastTestedAt)
+		if err != nil {
+			return false // 时间解析不出来就当未知，不误杀
+		}
+		return now.Sub(testedAt) <= chainGroupHealthWindow
+	}
+
+	failed := 0
+	for _, node := range all {
+		if bad(node) {
+			failed++
+		}
+	}
+	// 全员失败 = 断网，不做剔除（否则一次网络故障就会把整组清空）。
+	if failed == 0 || failed == len(all) {
+		sel.AllFailed = failed == len(all)
+		sel.Nodes = capChainGroupNodes(all, chainGroupMaxMembers, &sel)
+		return sel
+	}
+
+	kept := make([]chainGroupNode, 0, len(all))
+	for _, node := range all {
+		if bad(node) {
+			sel.DroppedBad++
+			continue
+		}
+		kept = append(kept, node)
+	}
+	sel.Nodes = capChainGroupNodes(kept, chainGroupMaxMembers, &sel)
+	return sel
+}
+
+// capChainGroupNodes 按「有延迟的优先且延迟升序 → 未测过的 → 其余」排序后截断。
+func capChainGroupNodes(nodes []chainGroupNode, limit int, sel *chainGroupSelection) []chainGroupNode {
+	rank := func(node chainGroupNode) int {
+		switch {
+		case node.LatencyMs > 0 && node.LastTestOk:
+			return 0
+		case strings.TrimSpace(node.LastTestedAt) == "":
+			return 1
+		default:
+			return 2
+		}
+	}
+	sorted := make([]chainGroupNode, len(nodes))
+	copy(sorted, nodes)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		ri, rj := rank(sorted[i]), rank(sorted[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if ri == 0 && sorted[i].LatencyMs != sorted[j].LatencyMs {
+			return sorted[i].LatencyMs < sorted[j].LatencyMs
+		}
+		return false
+	})
+	if limit > 0 && len(sorted) > limit {
+		if sel != nil {
+			sel.Trimmed = len(sorted) - limit
+		}
+		sorted = sorted[:limit]
+	}
+	return sorted
+}
+
+func parseChainGroupTime(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, fmt.Errorf("空时间")
+	}
+	layouts := []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法解析时间: %s", raw)
 }
 
 // chainGroupEnabled 链式配置是否启用了第一层分组优选。
@@ -60,9 +178,12 @@ func resolveChainGroupNodes(cfg *chainSocks5Config, proxies []config.BrowserProx
 			continue
 		}
 		nodes = append(nodes, chainGroupNode{
-			ProxyID:   item.ProxyId,
-			ProxyName: item.ProxyName,
-			Outbound:  outbound,
+			ProxyID:      item.ProxyId,
+			ProxyName:    item.ProxyName,
+			Outbound:     outbound,
+			LatencyMs:    item.LastLatencyMs,
+			LastTestOk:   item.LastTestOk,
+			LastTestedAt: item.LastTestedAt,
 		})
 	}
 	return nodes

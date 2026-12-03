@@ -51,7 +51,8 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 		}
 		preferredPort = chainCfg.LocalPort
 		if chainGroupEnabled(chainCfg) {
-			groupNodes := resolveChainGroupNodes(chainCfg, proxies, proxyId)
+			selection := selectChainGroupNodes(chainCfg, proxies, proxyId)
+			groupNodes := selection.Nodes
 			if len(groupNodes) < chainGroupMinNodes {
 				err := fmt.Errorf("第一层分组「%s」内没有可用成员，请先在代理池里给该分组添加节点", strings.TrimSpace(chainCfg.Group))
 				log.Error("链式第一层分组为空", logger.F("group", strings.TrimSpace(chainCfg.Group)))
@@ -67,9 +68,19 @@ func (m *XrayManager) ensureBridgeContext(ctx context.Context, proxyConfig strin
 			log.Info("链式第一层启用分组优选",
 				logger.F("group", strings.TrimSpace(chainCfg.Group)),
 				logger.F("members", len(groupNodes)),
+				logger.F("total", selection.Total),
+				logger.F("dropped_bad", selection.DroppedBad),
+				logger.F("trimmed", selection.Trimmed),
+				logger.F("all_failed", selection.AllFailed),
 				logger.F("probe", chainGroupProbeURL),
 				logger.F("interval", chainGroupProbeInterval),
 			)
+			if selection.AllFailed {
+				log.Warn("第一层分组全员测速失败，按本机断网处理，本轮不剔除任何成员",
+					logger.F("group", strings.TrimSpace(chainCfg.Group)),
+					logger.F("total", selection.Total),
+				)
+			}
 		}
 		if outbounds == nil {
 			outbounds = []interface{}{
