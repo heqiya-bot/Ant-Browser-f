@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -267,8 +268,10 @@ const (
 	chainGroupWarmupStep    = 300 * time.Millisecond
 )
 
-// warmupChainGroup 反复通过桥接做一次 SOCKS5 握手，直到成功或超时。
-// 返回 true 表示至少有一次握手成功（balancer 已有可用成员）。
+// warmupChainGroup 通过桥接真实发起一次 HTTP 探测，直到拿到 204/200 或超时。
+// 只做 SOCKS5 握手没有意义：xray 的 socks 入站在上游拨号完成之前就回了成功应答，
+// 而 balancer 尚未拿到观测数据时请求会落到首位 outbound（现为 block），
+// 因此必须用真实 HTTP 响应来判定「观测数据 + 落地链路」都已就绪。
 func warmupChainGroup(ctx context.Context, socksURL string) bool {
 	addr := strings.TrimPrefix(strings.TrimPrefix(socksURL, "socks5h://"), "socks5://")
 	if addr == "" {
@@ -279,7 +282,7 @@ func warmupChainGroup(ctx context.Context, socksURL string) bool {
 		if ctx != nil && ctx.Err() != nil {
 			return false
 		}
-		if probeSocksConnect(addr, "cp.cloudflare.com:80", 3*time.Second) {
+		if chainGroupReachable(addr) {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -291,6 +294,22 @@ func warmupChainGroup(ctx context.Context, socksURL string) bool {
 			return false
 		}
 	}
+}
+
+// chainGroupReachable 经桥接请求一次探测地址，返回状态码是否正常。
+func chainGroupReachable(socksAddr string) bool {
+	client, err := buildSocks5HTTPClient(socksAddr, 2500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(chainGroupProbeURL)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	return resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK
 }
 
 func ctxDone(ctx context.Context) <-chan struct{} {
@@ -358,6 +377,16 @@ func buildChainGroupPlan(cfg *chainSocks5Config, nodes []chainGroupNode) ([]inte
 		outbounds = append(outbounds, chainSocks5Outbound(cfg.Second, landingTag, firstTag))
 		selectors = append(selectors, landingTag)
 	}
+
+	// Xray 在 balancer 还没有任何观测数据时会退回「第一个 outbound」。
+	// 之前第一个 outbound 是 first-hop-01，于是冷启动的头一两秒会直接以成员节点出口（漏真实落地）。
+	// 这里把 block 放到首位：未就绪时连接直接被拒，由上层预热重试兜住，绝不泄露成员 IP。
+	outbounds = append([]interface{}{
+		map[string]interface{}{
+			"protocol": "block",
+			"tag":      "chain-cold-block",
+		},
+	}, outbounds...)
 
 	routing := map[string]interface{}{
 		"rules": []interface{}{

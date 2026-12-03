@@ -48,16 +48,20 @@ func TestBuildChainGroupPlanShape(t *testing.T) {
 	nodes := resolveChainGroupNodes(cfg, proxies, "")
 	outbounds, routing, observatory := buildChainGroupPlan(cfg, nodes)
 
-	if len(outbounds) != 4 {
-		t.Fatalf("期望 4 个 outbound（2 组），实际 %d", len(outbounds))
+	guard, ok := outbounds[0].(map[string]interface{})
+	if !ok || guard["protocol"] != "block" {
+		t.Fatalf("首位 outbound 必须是 block 兜底，否则 balancer 无观测时会漏成员 IP: %#v", outbounds[0])
 	}
-	first, ok := outbounds[0].(map[string]interface{})
+	if len(outbounds) != 5 {
+		t.Fatalf("期望 5 个 outbound（1 兜底 + 2 组），实际 %d", len(outbounds))
+	}
+	first, ok := outbounds[1].(map[string]interface{})
 	if !ok || first["tag"] != "first-hop-01" {
-		t.Fatalf("第一个 outbound 应为 first-hop-01: %#v", outbounds[0])
+		t.Fatalf("第二个 outbound 应为 first-hop-01: %#v", outbounds[1])
 	}
-	landing, ok := outbounds[1].(map[string]interface{})
+	landing, ok := outbounds[2].(map[string]interface{})
 	if !ok || landing["tag"] != "landing-via-01" {
-		t.Fatalf("第二个 outbound 应为 landing-via-01: %#v", outbounds[1])
+		t.Fatalf("第三个 outbound 应为 landing-via-01: %#v", outbounds[2])
 	}
 	settings, _ := landing["settings"].(map[string]interface{})
 	servers, _ := settings["servers"].([]interface{})
@@ -182,8 +186,8 @@ func TestBuildChainGroupPlanSingleMember(t *testing.T) {
 	}
 	nodes := []chainGroupNode{{ProxyID: "p1", ProxyName: "n1", Outbound: map[string]interface{}{"tag": "p1", "protocol": "socks", "settings": map[string]interface{}{}}}}
 	outbounds, routing, observatory := buildChainGroupPlan(cfg, nodes)
-	if len(outbounds) != 2 {
-		t.Fatalf("单成员也应产出 first-hop + landing 两个 outbound，实际 %d", len(outbounds))
+	if len(outbounds) != 3 {
+		t.Fatalf("单成员也应产出 block 兜底 + first-hop + landing 三个 outbound，实际 %d", len(outbounds))
 	}
 	if routing == nil || observatory == nil {
 		t.Fatal("单成员也应带 balancer 与 observatory")
