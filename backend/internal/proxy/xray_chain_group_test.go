@@ -267,13 +267,55 @@ func TestSelectChainGroupNodesIgnoresStaleFailures(t *testing.T) {
 func TestSelectChainGroupNodesCapsMembers(t *testing.T) {
 	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
 	now := time.Now().Format(time.RFC3339)
-	proxies := chainGroupSelectFixture(40, nil, now)
+	total := chainGroupMaxMembers + 24
+	proxies := chainGroupSelectFixture(total, nil, now)
 
 	sel := selectChainGroupNodes(cfg, proxies, "")
-	if len(sel.Nodes) != chainGroupMaxMembers || sel.Trimmed != 40-chainGroupMaxMembers {
-		t.Fatalf("应裁到 %d 个、trimmed=%d，实际 kept=%d trimmed=%d", chainGroupMaxMembers, 40-chainGroupMaxMembers, len(sel.Nodes), sel.Trimmed)
+	if len(sel.Nodes) != chainGroupMaxMembers || sel.Trimmed != 24 {
+		t.Fatalf("应裁到 %d 个、trimmed=24，实际 kept=%d trimmed=%d", chainGroupMaxMembers, len(sel.Nodes), sel.Trimmed)
 	}
-	if sel.Nodes[0].LatencyMs != 100 || sel.Nodes[len(sel.Nodes)-1].LatencyMs != int64(100+chainGroupMaxMembers-1) {
-		t.Fatalf("候选应按延迟升序保留头部: first=%d last=%d", sel.Nodes[0].LatencyMs, sel.Nodes[len(sel.Nodes)-1].LatencyMs)
+	seen := map[string]bool{}
+	for _, node := range sel.Nodes {
+		if seen[node.ProxyID] {
+			t.Fatalf("窗口内出现重复成员 %s", node.ProxyID)
+		}
+		seen[node.ProxyID] = true
+	}
+}
+
+func TestSelectChainGroupNodesKeepsWholeGroupUnderCap(t *testing.T) {
+	cfg := &chainSocks5Config{Group: "g", Second: chainSocks5Hop{Protocol: "socks5", Server: "203.21.72.41", Port: 9463}}
+	now := time.Now().Format(time.RFC3339)
+	// 66 个成员（用户实际的分组规模）必须全部保留，一个都不能被裁。
+	proxies := chainGroupSelectFixture(66, nil, now)
+
+	sel := selectChainGroupNodes(cfg, proxies, "")
+	if len(sel.Nodes) != 66 || sel.Trimmed != 0 {
+		t.Fatalf("66 人的组不应被裁剪，实际 kept=%d trimmed=%d", len(sel.Nodes), sel.Trimmed)
+	}
+}
+
+func TestRotateChainGroupWindowCoversAllMembers(t *testing.T) {
+	nodes := make([]chainGroupNode, 0, 10)
+	for i := 0; i < 10; i++ {
+		nodes = append(nodes, chainGroupNode{ProxyID: fmt.Sprintf("p%02d", i), LatencyMs: int64(100 + i), LastTestOk: true})
+	}
+	seen := map[string]bool{}
+	for bucket := int64(0); bucket < int64(len(nodes)); bucket++ {
+		window := rotateChainGroupWindow(nodes, 4, bucket)
+		if len(window) != 4 {
+			t.Fatalf("bucket=%d 窗口长度应为 4，实际 %d", bucket, len(window))
+		}
+		inWindow := map[string]bool{}
+		for _, node := range window {
+			if inWindow[node.ProxyID] {
+				t.Fatalf("bucket=%d 窗口内重复: %s", bucket, node.ProxyID)
+			}
+			inWindow[node.ProxyID] = true
+			seen[node.ProxyID] = true
+		}
+	}
+	if len(seen) != len(nodes) {
+		t.Fatalf("轮换若干轮后应覆盖全部 %d 个成员，实际只覆盖 %d 个", len(nodes), len(seen))
 	}
 }

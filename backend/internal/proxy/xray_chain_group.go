@@ -36,9 +36,14 @@ type chainGroupNode struct {
 	LastTestedAt string
 }
 
-// chainGroupMaxMembers 分组模式的候选上限。66 个成员的组会让配置膨胀、探活压力翻倍，
-// 而且真正需要参与 leastPing 的只是头部节点，这里按「最近一次测速延迟」取前 N 个。
-const chainGroupMaxMembers = 24
+// chainGroupMaxMembers 分组模式的候选上限，只作为超大分组的防爆保护。
+// 66 个成员的组完全放得下，不需要裁；真正需要收缩的是几百个节点的订阅。
+// 超过上限时按时间片轮换窗口，保证每个成员迟早都会被 observatory 实测到，
+// 不会出现「排在后面就永远不被测」的饥饿。
+const chainGroupMaxMembers = 96
+
+// chainGroupRotateBucket 轮换窗口的时间片长度：每次重建桥接按当前时间片平移一次窗口。
+const chainGroupRotateBucket = 30 * time.Minute
 
 // chainGroupHealthWindow 只采信最近这段时间内的单节点测速结果；更早的结果视为未知，
 // 避免拿几天前断网时的失败记录把好节点永久判死。
@@ -130,9 +135,36 @@ func capChainGroupNodes(nodes []chainGroupNode, limit int, sel *chainGroupSelect
 		if sel != nil {
 			sel.Trimmed = len(sorted) - limit
 		}
-		sorted = sorted[:limit]
+		sorted = rotateChainGroupWindow(sorted, limit, rotationBucket())
 	}
 	return sorted
+}
+
+// rotationBucket 当前时间片序号，用于把被裁掉的成员轮换回来。
+func rotationBucket() int64 {
+	return time.Now().Unix() / int64(chainGroupRotateBucket/time.Second)
+}
+
+// rotateChainGroupWindow 从已排序的候选里取 limit 个，起点按时间片平移并环绕。
+// 这样被裁掉的成员下一轮会回到窗口里，不会因为「上次没排进前 N」就永远失去被探活的机会。
+func rotateChainGroupWindow(nodes []chainGroupNode, limit int, bucket int64) []chainGroupNode {
+	total := len(nodes)
+	if limit <= 0 || total <= limit {
+		return nodes
+	}
+	offset := 0
+	if bucket != 0 {
+		offset = int((bucket * int64(limit)) % int64(total))
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	window := make([]chainGroupNode, 0, limit)
+	window = append(window, nodes[offset:]...)
+	if len(window) < limit {
+		window = append(window, nodes[:limit-len(window)]...)
+	}
+	return window[:limit]
 }
 
 func parseChainGroupTime(raw string) (time.Time, error) {
