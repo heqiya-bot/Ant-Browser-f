@@ -92,6 +92,12 @@ jobs:
           '
           echo "wails.json productVersion = $(node -p "require('./wails.json').info.productVersion")"
 
+      # 与 Windows 流水线不同，macOS 运行时二进制不随仓库提交：
+      # 这里按 publish/runtime-sources.json 钉死的上游归档下载并校验 SHA256，
+      # 解压到 bin/darwin-<arch>/，由 publish-mac.sh 再对照 runtime-manifest.json 复核。
+      - name: Sync pinned macOS runtimes
+        run: python3 tools/runtime/sync-runtime.py --target "darwin-${{ matrix.arch }}"
+
       - name: Build unsigned macOS package
         env:
           VERSION: ${{ steps.version.outputs.value }}
